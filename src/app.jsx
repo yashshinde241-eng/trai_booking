@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import './style.css';
 
 import { BookingProvider, useBooking } from './context/BookingContext.jsx';
@@ -220,19 +220,31 @@ function Header({ onMyBookings, onAdmin }) {
 //  MAIN APP
 // ═══════════════════════════════════════════════════════════════
 function AppInner({ page, setPage }) {
-  const { user, setSelectedTrain, seatSelection, setSeatSelection } = useBooking();
+  const { user, setSelectedTrain } = useBooking();
   const [totalFare, setTotalFare] = useState(0);
   const [paymentId, setPaymentId] = useState(null);
+  const [visible, setVisible]     = useState(true);
+  const prevPage = useRef(page);
+
+  const navigateTo = (newPage) => {
+    setVisible(false);
+    setTimeout(() => {
+      prevPage.current = newPage;
+      setPage(newPage);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      setVisible(true);
+    }, 180);
+  };
 
   if (!user) return <Login />;
   if (user.role === 'admin') return <AdminDashboard />;
 
   const handleBack = () => {
-    if (page === 'seats')      setPage('search');
-    else if (page === 'details') setPage('seats');
-    else if (page === 'payment') setPage('details');
-    else if (page === 'confirm') setPage('payment');
-    else setPage('search');
+    if (page === 'seats')        navigateTo('search');
+    else if (page === 'details') navigateTo('seats');
+    else if (page === 'payment') navigateTo('details');
+    else if (page === 'confirm') navigateTo('payment');
+    else navigateTo('search');
   };
 
   return (
@@ -243,22 +255,38 @@ function AppInner({ page, setPage }) {
         </div>
       )}
       {page !== 'myBookings' && <StepsBar currentStep={page} />}
-      {page === 'search'     && <Booking onSelectTrain={t => { setSelectedTrain(t); setPage('seats'); }} />}
-      {page === 'seats'      && <Seats onProceed={fare => { setTotalFare(fare); setPage('details'); }} onBack={() => setPage('search')} />}
-      {page === 'details'    && <PassengerDetails onConfirm={() => setPage('payment')} onBack={() => setPage('seats')} />}
-      {page === 'payment'    && <Payment totalFare={totalFare} onSuccess={pid => { setPaymentId(pid); setPage('confirm'); }} onBack={() => setPage('details')} />}
-      {page === 'confirm'    && <Confirmation totalFare={totalFare} paymentId={paymentId} onNewBooking={() => { setSelectedTrain(null); setPaymentId(null); setPage('search'); }} />}
-      {page === 'myBookings' && <MyBookings />}
+      <div
+        key={page}
+        style={{
+          opacity:    visible ? 1 : 0,
+          transform:  visible ? 'translateY(0)' : 'translateY(12px)',
+          transition: 'opacity 0.22s ease, transform 0.22s ease',
+          flex: 1,
+        }}
+      >
+        {page === 'search'     && <Booking onSelectTrain={t => { setSelectedTrain(t); navigateTo('seats'); }} />}
+        {page === 'seats'      && <Seats onProceed={fare => { setTotalFare(fare); navigateTo('details'); }} onBack={() => navigateTo('search')} />}
+        {page === 'details'    && <PassengerDetails onConfirm={() => navigateTo('payment')} onBack={() => navigateTo('seats')} />}
+        {page === 'payment'    && <Payment totalFare={totalFare} onSuccess={pid => { setPaymentId(pid); navigateTo('confirm'); }} onBack={() => navigateTo('details')} />}
+        {page === 'confirm'    && <Confirmation totalFare={totalFare} paymentId={paymentId} onNewBooking={() => { setSelectedTrain(null); setPaymentId(null); navigateTo('search'); }} />}
+        {page === 'myBookings' && <MyBookings />}
+      </div>
     </div>
   );
 }
 
 export default function App() {
   const [page, setPage] = useState('search');
+
+  const navigateTo = (newPage) => {
+    setPage(newPage);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
     <BookingProvider>
       <Background />
-      <Header onMyBookings={() => setPage('myBookings')} onAdmin={() => setPage('admin')} />
+      <Header onMyBookings={() => navigateTo('myBookings')} onAdmin={() => navigateTo('admin')} />
       <AppInner page={page} setPage={setPage} />
     </BookingProvider>
   );

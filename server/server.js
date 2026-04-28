@@ -152,38 +152,97 @@ const seedTrains = async () => {
 const seedSyntheticData = async () => {
   try {
     if (await User.countDocuments() > 0) return;
+
+    // ── Users ────────────────────────────────────────────────────────────────
     const users = [
-      { username:'admin',        email:'admin@irctc.in',     password:'adminpass', role:'admin' },
-      { username:'rahul_sharma', email:'rahul@example.com',  password:'pass1234' },
-      { username:'priya_patel',  email:'priya@example.com',  password:'pass1234' },
-      { username:'amit_kumar',   email:'amit@example.com',   password:'pass1234' },
-      { username:'sneha_gupta',  email:'sneha@example.com',  password:'pass1234' },
-      { username:'vikram_singh', email:'vikram@example.com', password:'pass1234' },
+      { username:'admin',         email:'admin@irctc.in',          password:'adminpass',  role:'admin' },
+      { username:'rahul_sharma',  email:'rahul@example.com',       password:'pass1234' },
+      { username:'priya_patel',   email:'priya@example.com',       password:'pass1234' },
+      { username:'amit_kumar',    email:'amit@example.com',        password:'pass1234' },
+      { username:'sneha_gupta',   email:'sneha@example.com',       password:'pass1234' },
+      { username:'vikram_singh',  email:'vikram@example.com',      password:'pass1234' },
+      { username:'neha_joshi',    email:'neha@example.com',        password:'pass1234' },
+      { username:'arjun_mehta',   email:'arjun@example.com',       password:'pass1234' },
+      { username:'pooja_verma',   email:'pooja@example.com',       password:'pass1234' },
+      { username:'rohit_das',     email:'rohit@example.com',       password:'pass1234' },
+      { username:'kavya_nair',    email:'kavya@example.com',       password:'pass1234' },
     ];
     const hashed = await Promise.all(users.map(async u => ({ ...u, password: await bcrypt.hash(u.password, 10) })));
     await User.insertMany(hashed);
-    console.log('Seeded users.');
+    console.log('Seeded 11 users.');
 
+    // ── Bulk booking logs — 30 days, realistic distribution ──────────────────
     const trains = [
-      { name:'Rajdhani Express', number:'12951', from:'New Delhi', to:'Mumbai Central', id:'T001' },
-      { name:'Duronto Express',  number:'12259', from:'Pune Jn',   to:'New Delhi',      id:'T004' },
+      { name:'Rajdhani Express',        number:'12951', from:'New Delhi',      to:'Mumbai Central', id:'T001' },
+      { name:'August Kranti Rajdhani',  number:'12953', from:'New Delhi',      to:'Mumbai Bandra',  id:'T002' },
+      { name:'Golden Temple Mail',      number:'12903', from:'Mumbai Central', to:'Amritsar',       id:'T003' },
+      { name:'Duronto Express',         number:'12259', from:'Pune Jn',        to:'New Delhi',      id:'T004' },
+      { name:'Jhelum Express',          number:'11077', from:'Pune Jn',        to:'Amritsar',       id:'T005' },
     ];
-    const classes = ['SL','3A','2A','1A'];
-    const unames  = ['rahul_sharma','priya_patel','amit_kumar','sneha_gupta','vikram_singh'];
+
+    const classFares = { '1A': 4560, '2A': 2680, '3A': 1865, 'SL': 720, '2S': 285 };
+    const classPool  = ['SL','SL','SL','3A','3A','2A','1A','2S']; // weighted — SL most common
+    const unames     = users.filter(u => u.role !== 'admin').map(u => u.username);
+
+    // Volume per day: weekends busier, Mondays spike, mid-week moderate
+    const volumeForDay = (d) => {
+      const date = new Date();
+      date.setDate(date.getDate() - d);
+      const dow = date.getDay(); // 0=Sun, 6=Sat
+      if (dow === 0 || dow === 6) return Math.floor(Math.random() * 6) + 10; // 10-15
+      if (dow === 1)              return Math.floor(Math.random() * 5) + 8;  // 8-12
+      return Math.floor(Math.random() * 5) + 4; // 4-8
+    };
+
     const logs = [];
-    for (let d = 6; d >= 0; d--) {
-      const date = new Date(); date.setDate(date.getDate() - d);
+    const usedPNRs = new Set();
+
+    for (let d = 29; d >= 0; d--) {
+      const date = new Date();
+      date.setDate(date.getDate() - d);
       const dateStr = date.toISOString().split('T')[0];
-      for (let i = 0; i < 4; i++) {
-        const u = unames[Math.floor(Math.random() * unames.length)];
-        const t = trains[Math.floor(Math.random() * trains.length)];
-        const c = classes[Math.floor(Math.random() * classes.length)];
-        const p = Math.floor(Math.random() * 3) + 1;
-        logs.push({ username:u, pnr:String(Math.floor(1e9+Math.random()*9e9)), trainName:t.name, trainNumber:t.number, from:t.from, to:t.to, date:dateStr, classCode:c, passengers:p, totalFare:p*(c==='1A'?4560:c==='2A'?2680:c==='3A'?1865:720), status:Math.random()>0.2?'CONFIRMED':'CANCELLED', loggedAt:date });
+      const count   = volumeForDay(d);
+
+      for (let i = 0; i < count; i++) {
+        // Spread bookings across different hours of the day
+        const logTime = new Date(date);
+        logTime.setHours(Math.floor(Math.random() * 18) + 5); // 5am–11pm
+        logTime.setMinutes(Math.floor(Math.random() * 60));
+
+        const u   = unames[Math.floor(Math.random() * unames.length)];
+        const t   = trains[Math.floor(Math.random() * trains.length)];
+        const cls = classPool[Math.floor(Math.random() * classPool.length)];
+        const pax = Math.floor(Math.random() * 4) + 1; // 1-4 passengers
+        const fare = pax * (classFares[cls] || 720);
+
+        // 75% confirmed, 15% cancelled, 10% waitlisted
+        const rand = Math.random();
+        const status = rand < 0.75 ? 'CONFIRMED' : rand < 0.90 ? 'CANCELLED' : 'WAITLISTED';
+
+        // Generate unique PNR
+        let pnr;
+        do { pnr = String(Math.floor(1e9 + Math.random() * 9e9)); } while (usedPNRs.has(pnr));
+        usedPNRs.add(pnr);
+
+        logs.push({
+          username:    u,
+          pnr,
+          trainName:   t.name,
+          trainNumber: t.number,
+          from:        t.from,
+          to:          t.to,
+          date:        dateStr,
+          classCode:   cls,
+          passengers:  pax,
+          totalFare:   fare,
+          status,
+          loggedAt:    logTime,
+        });
       }
     }
+
     await BookingLog.insertMany(logs);
-    console.log('Seeded booking logs.');
+    console.log(`Seeded ${logs.length} booking logs across 30 days.`);
   } catch (err) { console.error('Seed data error:', err); }
 };
 
@@ -365,7 +424,7 @@ app.get('/api/admin/stats', adminMiddleware, async (req, res) => {
       User.countDocuments({ role: { $ne: 'admin' } }),
       Ticket.countDocuments(),
       Ticket.countDocuments({ status: 'CANCELLED' }),
-      BookingLog.find().sort({ loggedAt: -1 }).limit(50),
+      BookingLog.find().sort({ loggedAt: -1 }).limit(200),
       User.find({ role: { $ne: 'admin' } }, { password: 0 }).sort({ createdAt: -1 }).limit(20),
       Ticket.find().sort({ bookedAt: -1 }).limit(100),
     ]);
