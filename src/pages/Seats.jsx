@@ -18,23 +18,7 @@ const BERTH_COLORS = {
   'side-upper':'#BA7517',
 };
 
-// Deterministic "already booked" berths — stable per coach index
-function getBookedSet(classCode, coachIdx) {
-  const cfg = COACH_CONFIGS[classCode] || COACH_CONFIGS.SL;
-  const bpb = cfg.hasMiddle ? 6 : 4;
-  const booked = new Set();
-  for (let b = 0; b < cfg.bays; b++) {
-    const base = b * bpb;
-    for (let s = 1; s <= bpb; s++) {
-      if ((base + s + coachIdx * 3) % 4 === 0) booked.add(`M${base + s}`);
-    }
-    const sBase = b * 2;
-    for (let s = 1; s <= 2; s++) {
-      if ((sBase + s + coachIdx * 2) % 5 === 0) booked.add(`S${sBase + s}`);
-    }
-  }
-  return booked;
-}
+// Removed fake getBookedSet — real data now comes from MongoDB
 
 // ─── Single berth tile ───────────────────────────────────────────────────────
 function Berth({ num, berthType, isBooked, isSelected, onClick }) {
@@ -65,13 +49,40 @@ function Berth({ num, berthType, isBooked, isSelected, onClick }) {
   );
 }
 
+const API = 'http://localhost:5000';
+
 // ─── Compartment seat map ─────────────────────────────────────────────────────
-function SeatMap({ classCode, passengers, onSeatsConfirmed }) {
+function SeatMap({ classCode, passengers, onSeatsConfirmed, trainId, socket }) {
   const cfg = COACH_CONFIGS[classCode] || COACH_CONFIGS.SL;
   const [coachIdx, setCoachIdx] = useState(0);
   const [selected, setSelected] = useState(new Set());
-  const booked = getBookedSet(classCode, coachIdx);
+  const [bookedFromDB, setBookedFromDB] = useState(new Set());
   const bpb = cfg.hasMiddle ? 6 : 4;
+  const currentCoach = cfg.coaches[coachIdx];
+
+  // Load real booked berths from server whenever coach changes
+  useEffect(() => {
+    fetch(`${API}/api/berths/${trainId}/${classCode}/${currentCoach}`)
+      .then(r => r.json())
+      .then(berths => setBookedFromDB(new Set(berths)))
+      .catch(() => setBookedFromDB(new Set()));
+  }, [trainId, classCode, currentCoach]);
+
+  // Listen for live berth updates from other users
+  useEffect(() => {
+    if (!socket) return;
+    const handler = ({ trainId: tid, classCode: cc, coach, bookedBerths }) => {
+      if (tid === trainId && cc === classCode && coach === currentCoach) {
+        setBookedFromDB(new Set(bookedBerths));
+        // Deselect any berths that just got taken
+        setSelected(prev => new Set([...prev].filter(b => !bookedBerths.includes(b))));
+      }
+    };
+    socket.on('berth-update', handler);
+    return () => socket.off('berth-update', handler);
+  }, [socket, trainId, classCode, currentCoach]);
+
+  const booked = bookedFromDB;
 
   const toggle = useCallback((id) => {
     setSelected(prev => {
@@ -337,7 +348,7 @@ export default function Seats({ onProceed, onBack }) {
             Top-view of a real Indian Railways {COACH_CONFIGS[classType]?.label} compartment
           </p>
 
-          <SeatMap classCode={classType} passengers={passengers} onSeatsConfirmed={handleSeatsConfirmed} />
+          <SeatMap classCode={classType} passengers={passengers} onSeatsConfirmed={handleSeatsConfirmed} trainId={selectedTrain.id} socket={socket} />
         </div>
       )}
 

@@ -93,7 +93,7 @@ export function BookingProvider({ children }) {
     return await searchTrainsDB(from, to);
   }, []);
 
-  // ── Confirm booking: save to IndexedDB + MongoDB + log ────────────────────────
+  // ── Confirm booking: save to IndexedDB + MongoDB + log + lock berths ────────
   const confirmBooking = useCallback(async (ticketData) => {
     try {
       // 1. Save to IndexedDB (local)
@@ -101,14 +101,33 @@ export function BookingProvider({ children }) {
       await updateTrainAvailability(ticketData.trainId, ticketData.classCode, ticketData.passengers);
 
       if (user?.token) {
-        // 2. Save to MongoDB (needed for server-side cancellation)
+        // 2. Lock berths atomically in MongoDB (prevents double booking)
+        if (ticketData.selectedBerths?.length && ticketData.selectedCoach) {
+          const lockRes = await fetch(`${API}/api/berths/lock`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
+            body: JSON.stringify({
+              trainId:   ticketData.trainId,
+              classCode: ticketData.classCode,
+              coach:     ticketData.selectedCoach,
+              berths:    ticketData.selectedBerths,
+              pnr:       ticketData.pnr,
+            }),
+          });
+          if (!lockRes.ok) {
+            const err = await lockRes.json();
+            throw new Error(err.error || 'Berth locking failed');
+          }
+        }
+
+        // 3. Save to MongoDB
         await fetch(`${API}/api/tickets`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
           body: JSON.stringify(ticketData),
         });
 
-        // 3. Log booking entry
+        // 4. Log booking entry
         await fetch(`${API}/api/booking-logs`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
@@ -125,6 +144,7 @@ export function BookingProvider({ children }) {
       setMyTickets(updated);
     } catch (err) {
       console.error('[DB] Failed to save booking:', err);
+      throw err;
     }
   }, [user]);
 
@@ -137,6 +157,11 @@ export function BookingProvider({ children }) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Cancellation failed');
+    // Release berths back so others can book them
+    await fetch(`${API}/api/berths/${pnr}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${user.token}` },
+    });
     // Update local IndexedDB ticket status
     const { getTicketByPNR, saveTicket: updateTicket } = await import('../db/database');
     const local = await getTicketByPNR(pnr);

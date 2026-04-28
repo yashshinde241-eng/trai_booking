@@ -15,6 +15,7 @@ import Train from './models/Train.js';
 import Ticket from './models/Ticket.js';
 import User from './models/User.js';
 import BookingLog from './models/BookingLog.js';
+import BookedBerth from './models/BookedBerth.js';
 
 const app    = express();
 const server = createServer(app);
@@ -331,6 +332,46 @@ app.post('/api/email/cancellation', authMiddleware, async (req, res) => {
     const { to, ticket } = req.body;
     const preview = await sendEmail(to, `Cancellation Confirmed – PNR ${ticket.pnr}`, cancellationHtml(ticket));
     res.json({ success: true, previewUrl: preview });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// ── Berths ────────────────────────────────────────────────────────────────────
+// Get all booked berths for a train+class+coach
+app.get('/api/berths/:trainId/:classCode/:coach', async (req, res) => {
+  try {
+    const berths = await BookedBerth.find(req.params);
+    res.json(berths.map(b => b.berth));
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Lock berths atomically when booking is confirmed
+app.post('/api/berths/lock', authMiddleware, async (req, res) => {
+  try {
+    const { trainId, classCode, coach, berths, pnr } = req.body;
+    const docs = berths.map(berth => ({ trainId, classCode, coach, berth, pnr, username: req.user.username }));
+    await BookedBerth.insertMany(docs, { ordered: true }); // fails if any berth already taken
+    // Broadcast updated booked berths to all users on this train
+    const allBooked = await BookedBerth.find({ trainId, classCode, coach });
+    io.to(`train-${trainId}`).emit('berth-update', { trainId, classCode, coach, bookedBerths: allBooked.map(b => b.berth) });
+    res.json({ success: true });
+  } catch (err) {
+    // Duplicate key = berth already booked by someone else
+    if (err.code === 11000) return res.status(409).json({ error: 'One or more berths were just booked by someone else. Please select different berths.' });
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Release berths when ticket is cancelled
+app.delete('/api/berths/:pnr', authMiddleware, async (req, res) => {
+  try {
+    const deleted = await BookedBerth.find({ pnr: req.params.pnr });
+    await BookedBerth.deleteMany({ pnr: req.params.pnr });
+    if (deleted.length > 0) {
+      const { trainId, classCode, coach } = deleted[0];
+      const allBooked = await BookedBerth.find({ trainId, classCode, coach });
+      io.to(`train-${trainId}`).emit('berth-update', { trainId, classCode, coach, bookedBerths: allBooked.map(b => b.berth) });
+    }
+    res.json({ success: true });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
